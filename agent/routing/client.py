@@ -13,11 +13,14 @@ import asyncio
 import functools
 import logging
 import time
+import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, cast
 
 import httpx
+from redis.asyncio import Redis
+from redis.exceptions import RedisError
 
 from agent.routing.classifier import (
     Classification,
@@ -25,6 +28,7 @@ from agent.routing.classifier import (
     get_classifier,
 )
 from agent.routing.complexity import Complexity, ComplexityTier, assess_complexity
+from db.redis import get_redis
 from settings import get_settings
 from telemetry import instrument_http_client
 
@@ -112,6 +116,139 @@ class _RouteState:
 class _Ticket:
     route: str
     probe: bool
+    member: str = ""
+
+
+_ROUTE_ACQUIRE_SCRIPT: Final[str] = """
+local inflight = KEYS[1]
+local breaker = KEYS[2]
+local limit = tonumber(ARGV[1])
+local lease_ms = tonumber(ARGV[2])
+local threshold = tonumber(ARGV[3])
+local cooldown_ms = tonumber(ARGV[4])
+local member = ARGV[5]
+local t = redis.call('TIME')
+local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+redis.call('ZREMRANGEBYSCORE', inflight, '-inf', now)
+local opened = redis.call('HGET', breaker, 'opened_at') or ''
+local probe_owner = redis.call('HGET', breaker, 'probe') or ''
+local probe = false
+if opened ~= '' then
+  if probe_owner ~= '' or now - tonumber(opened) < cooldown_ms then
+    return {2, 0}
+  end
+  probe = true
+end
+if redis.call('ZCARD', inflight) >= limit then
+  return {1, 0}
+end
+if probe then
+  redis.call('HSET', breaker, 'probe', member)
+end
+redis.call('ZADD', inflight, now + lease_ms, member)
+redis.call('PEXPIRE', inflight, math.max(lease_ms * 2, 60000))
+return {0, probe and 1 or 0}
+"""
+
+_ROUTE_RELEASE_SCRIPT: Final[str] = """
+local inflight = KEYS[1]
+local breaker = KEYS[2]
+local member = ARGV[1]
+local failed = tonumber(ARGV[2])
+local threshold = tonumber(ARGV[3])
+local cooldown_ms = tonumber(ARGV[4])
+redis.call('ZREM', inflight, member)
+local t = redis.call('TIME')
+local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+local probe = redis.call('HGET', breaker, 'probe') or ''
+if failed == 1 then
+  local failures = tonumber(redis.call('HGET', breaker, 'failures') or '0') + 1
+  redis.call('HSET', breaker, 'failures', failures)
+  local opened = redis.call('HGET', breaker, 'opened_at') or ''
+  if probe == member or (opened == '' and failures >= threshold) then
+    redis.call('HSET', breaker, 'opened_at', now, 'probe', '')
+  end
+elseif failed == 0 then
+  redis.call('DEL', breaker)
+elseif probe == member then
+  redis.call('HSET', breaker, 'probe', '')
+end
+redis.call('PEXPIRE', breaker, math.max(cooldown_ms * 4, 300000))
+return 1
+"""
+
+
+class _RedisRouteGate:
+    """Cross-replica bulkhead and breaker state stored in Redis (ADR-004)."""
+
+    def __init__(
+        self,
+        redis: Redis,
+        *,
+        limit: int,
+        failure_threshold: int,
+        cooldown_seconds: float,
+        lease_seconds: float,
+    ) -> None:
+        self._redis = redis
+        self._limit = limit
+        self._threshold = failure_threshold
+        self._cooldown_ms = max(1, int(cooldown_seconds * 1000))
+        self._lease_ms = max(1, int(lease_seconds * 1000))
+
+    def _keys(self, route: str) -> tuple[str, str]:
+        base = f"route:gate:{route}"
+        return f"{base}:inflight", f"{base}:breaker"
+
+    async def acquire(self, route: str) -> _Ticket:
+        inflight, breaker = self._keys(route)
+        member = uuid.uuid4().hex
+        try:
+            reply = await cast(
+                Any,
+                self._redis.eval(
+                    _ROUTE_ACQUIRE_SCRIPT,
+                    2,
+                    inflight,
+                    breaker,
+                    str(self._limit),
+                    str(self._lease_ms),
+                    str(self._threshold),
+                    str(self._cooldown_ms),
+                    member,
+                ),
+            )
+        except RedisError as exc:
+            logger.error("Route gate store unavailable", extra={"route": route})
+            raise RouteBusyError(f"route {route} gate unavailable") from exc
+        if not isinstance(reply, (list, tuple)) or len(reply) != 2:
+            raise RouteBusyError(f"route {route} gate returned an unexpected reply")
+        status, probe = int(str(reply[0])), bool(int(str(reply[1])))
+        if status == 2:
+            raise BreakerOpenError(f"route {route} is unavailable (breaker open)")
+        if status != 0:
+            raise RouteBusyError(f"route {route} is at its concurrency limit")
+        return _Ticket(route, probe, member)
+
+    async def release(self, ticket: _Ticket, *, failed: bool | None) -> None:
+        inflight, breaker = self._keys(ticket.route)
+        flag = 1 if failed is True else 0 if failed is False else -1
+        try:
+            await cast(
+                Any,
+                self._redis.eval(
+                    _ROUTE_RELEASE_SCRIPT,
+                    2,
+                    inflight,
+                    breaker,
+                    ticket.member,
+                    str(flag),
+                    str(self._threshold),
+                    str(self._cooldown_ms),
+                ),
+            )
+        except RedisError:
+            logger.warning("Route gate release failed", extra={"route": ticket.route})
 
 
 class _RouteGate:
@@ -141,7 +278,7 @@ class _RouteGate:
     def _state(self, route: str) -> _RouteState:
         return self._states.setdefault(route, _RouteState())
 
-    def acquire(self, route: str) -> _Ticket:
+    async def acquire(self, route: str) -> _Ticket:
         """Take a slot on ``route`` or refuse immediately."""
         state = self._state(route)
         probe = False
@@ -157,7 +294,7 @@ class _RouteGate:
         self._in_flight[route] = self._in_flight.get(route, 0) + 1
         return _Ticket(route, probe)
 
-    def release(self, ticket: _Ticket, *, failed: bool | None) -> None:
+    async def release(self, ticket: _Ticket, *, failed: bool | None) -> None:
         """Free the slot and feed the breaker: True=timeout/5xx, None=neutral."""
         route = ticket.route
         remaining = self._in_flight.get(route, 1) - 1
@@ -239,6 +376,7 @@ class OmniRouteClient:
         breaker_cooldown_seconds: float = 30.0,
         clock: Callable[[], float] = time.monotonic,
         client: httpx.AsyncClient | None = None,
+        redis: Redis | None = None,
     ) -> None:
         if not base_url.strip():
             raise ValueError("OmniRoute base_url must not be empty")
@@ -257,12 +395,21 @@ class OmniRouteClient:
         self._timeout = timeout_seconds
         self._max_retries = max_retries
         self._backoff = max(0.0, retry_backoff_seconds)
-        self._gate = _RouteGate(
-            limit=max_concurrency,
-            failure_threshold=breaker_failure_threshold,
-            cooldown_seconds=breaker_cooldown_seconds,
-            clock=clock,
-        )
+        if redis is None:
+            self._gate: _RouteGate | _RedisRouteGate = _RouteGate(
+                limit=max_concurrency,
+                failure_threshold=breaker_failure_threshold,
+                cooldown_seconds=breaker_cooldown_seconds,
+                clock=clock,
+            )
+        else:
+            self._gate = _RedisRouteGate(
+                redis,
+                limit=max_concurrency,
+                failure_threshold=breaker_failure_threshold,
+                cooldown_seconds=breaker_cooldown_seconds,
+                lease_seconds=timeout_seconds * (max_retries + 1) + 30.0,
+            )
         self._client = client or httpx.AsyncClient(timeout=timeout_seconds)
         self._owns_client = client is None
         # The wire-level model call becomes a child of the ``chat <alias>``
@@ -361,7 +508,7 @@ class OmniRouteClient:
         remaining: float | None,
     ) -> httpx.Response:
         """One attempt through the route gate, with the budget as its timeout."""
-        ticket = self._gate.acquire(model)
+        ticket = await self._gate.acquire(model)
         failed: bool | None = None
         try:
             timeout = self._timeout if remaining is None else min(self._timeout, remaining)
@@ -383,7 +530,7 @@ class OmniRouteClient:
             failed = response.status_code == 408 or response.status_code >= 500
             return response
         finally:
-            self._gate.release(ticket, failed=failed)
+            await self._gate.release(ticket, failed=failed)
 
     def _retry_fits(self, deadline: RequestDeadline | None, attempt: int) -> bool:
         """A retry needs its backoff inside the budget, or it makes no sense."""
@@ -583,6 +730,7 @@ def get_model_router() -> ModelRouter:
         max_concurrency=settings.omniroute_max_concurrency,
         breaker_failure_threshold=settings.omniroute_breaker_failure_threshold,
         breaker_cooldown_seconds=settings.omniroute_breaker_cooldown_seconds,
+        redis=get_redis(settings.redis_url, max_connections=settings.redis_max_connections),
     )
     return ModelRouter(get_classifier(), client)
 
