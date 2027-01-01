@@ -254,22 +254,55 @@ async def _redact_messages(
 
     An identifier split across two adjacent turns matches neither half, so the
     conversation is analysed as one text (no separator) for detection, entity
-    types and the ``pii_detected`` decision (ADR-002). The per-turn pass still
-    produces the redacted outbound payload. Tokens are stable per session, so a
-    value found by both passes is counted once.
+    types and the ``pii_detected`` decision (ADR-002). Spans from both passes
+    are mapped back onto each turn so a value split across turns is replaced in
+    every turn it touches. Tokens are stable per session, so a value found by
+    both passes is counted once.
     """
     conversation = await dlp.redact(
         "".join(turn.content for turn in messages), vault_session, tenant_id=tenant_id
     )
     tokens = {entity.token for entity in conversation.entities}
     entity_types = set(conversation.entity_types)
+    spans: list[tuple[int, int, str]] = [
+        (entity.start, entity.end, entity.token) for entity in conversation.entities
+    ]
 
-    redacted: list[ChatMessage] = []
+    offset = 0
     for turn in messages:
         result = await dlp.redact(turn.content, vault_session, tenant_id=tenant_id)
         entity_types.update(entity.entity_type for entity in result.entities)
         tokens.update(entity.token for entity in result.entities)
-        redacted.append(ChatMessage(role=turn.role, content=result.text, name=turn.name))
+        spans.extend(
+            (offset + entity.start, offset + entity.end, entity.token) for entity in result.entities
+        )
+        offset += len(turn.content)
+
+    merged: list[tuple[int, int, str]] = []
+    for start, end, token in sorted(spans):
+        if merged and start < merged[-1][1]:
+            prev_start, prev_end, prev_token = merged[-1]
+            merged[-1] = (prev_start, max(prev_end, end), prev_token)
+        else:
+            merged.append((start, end, token))
+
+    redacted: list[ChatMessage] = []
+    offset = 0
+    for turn in messages:
+        turn_end = offset + len(turn.content)
+        pieces: list[str] = []
+        cursor = offset
+        for start, end, token in merged:
+            if end <= offset or start >= turn_end:
+                continue
+            clip_start = max(start, offset)
+            clip_end = min(end, turn_end)
+            pieces.append(turn.content[cursor - offset : clip_start - offset])
+            pieces.append(token)
+            cursor = clip_end
+        pieces.append(turn.content[cursor - offset :])
+        redacted.append(ChatMessage(role=turn.role, content="".join(pieces), name=turn.name))
+        offset = turn_end
     return redacted, entity_types, len(tokens)
 
 
