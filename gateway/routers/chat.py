@@ -42,7 +42,7 @@ from opentelemetry.trace import SpanKind
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agent.dlp.presidio import PresidioDLP, get_dlp
+from agent.dlp.presidio import PresidioDLP, apply_redaction_spans, get_dlp
 from agent.egress.sanitizer import (
     EgressCircuitOpenError,
     EgressResult,
@@ -250,23 +250,17 @@ async def _redact_messages(
     tenant_id: str,
     vault_session: str,
 ) -> tuple[list[ChatMessage], set[str], int]:
-    """Run the deterministic DLP stage over the conversation and every turn.
+    """Redact the conversation and every turn, mapping spans back onto turns.
 
-    An identifier split across two adjacent turns matches neither half, so the
-    conversation is analysed as one text (no separator) for detection, entity
-    types and the ``pii_detected`` decision (ADR-002). Spans from both passes
-    are mapped back onto each turn so a value split across turns is replaced in
-    every turn it touches. Tokens are stable per session, so a value found by
-    both passes is counted once.
+    The conversation is analysed as one text so an identifier split across
+    adjacent turns is detected (ADR-002); overlapping spans are applied to every
+    turn they touch. Tokens are stable per session, so each value counts once.
     """
-    conversation = await dlp.redact(
-        "".join(turn.content for turn in messages), vault_session, tenant_id=tenant_id
-    )
+    inputs = [turn.content for turn in messages]
+    conversation = await dlp.redact("".join(inputs), vault_session, tenant_id=tenant_id)
     tokens = {entity.token for entity in conversation.entities}
     entity_types = set(conversation.entity_types)
-    spans: list[tuple[int, int, str]] = [
-        (entity.start, entity.end, entity.token) for entity in conversation.entities
-    ]
+    spans = [(entity.start, entity.end, entity.token) for entity in conversation.entities]
 
     offset = 0
     for turn in messages:
@@ -278,31 +272,10 @@ async def _redact_messages(
         )
         offset += len(turn.content)
 
-    merged: list[tuple[int, int, str]] = []
-    for start, end, token in sorted(spans):
-        if merged and start < merged[-1][1]:
-            prev_start, prev_end, prev_token = merged[-1]
-            merged[-1] = (prev_start, max(prev_end, end), prev_token)
-        else:
-            merged.append((start, end, token))
-
-    redacted: list[ChatMessage] = []
-    offset = 0
-    for turn in messages:
-        turn_end = offset + len(turn.content)
-        pieces: list[str] = []
-        cursor = offset
-        for start, end, token in merged:
-            if end <= offset or start >= turn_end:
-                continue
-            clip_start = max(start, offset)
-            clip_end = min(end, turn_end)
-            pieces.append(turn.content[cursor - offset : clip_start - offset])
-            pieces.append(token)
-            cursor = clip_end
-        pieces.append(turn.content[cursor - offset :])
-        redacted.append(ChatMessage(role=turn.role, content="".join(pieces), name=turn.name))
-        offset = turn_end
+    redacted = [
+        ChatMessage(role=turn.role, content=content, name=turn.name)
+        for turn, content in zip(messages, apply_redaction_spans(inputs, spans), strict=True)
+    ]
     return redacted, entity_types, len(tokens)
 
 
