@@ -38,9 +38,12 @@ from db.tenancy import TenantIdError, normalise_tenant_id
 
 logger = logging.getLogger(__name__)
 
-_ALLOCATE_ID = text("SELECT nextval(CAST(:sequence AS regclass))")
 _ACQUIRE_CHAIN_LOCK = text("SELECT pg_advisory_xact_lock(:lock_id)")
-_LATEST_HASH = select(AuditLog.record_hash).order_by(AuditLog.id.desc()).limit(1)
+# The tail read and identifier allocation share one round trip after the lock.
+_SELECT_TAIL_AND_ID = text(
+    "SELECT (SELECT record_hash FROM audit_logs ORDER BY id DESC LIMIT 1), "
+    "nextval(CAST(:sequence AS regclass))"
+)
 
 #: Maximum rows one tenant-scoped API verification may materialise. The global
 #: chain pass stays a script/operator operation (ADR-015 decision 5).
@@ -120,12 +123,11 @@ async def append_audit_event(
 
     # Serialise chain extension for the remainder of this transaction.
     await session.execute(_ACQUIRE_CHAIN_LOCK, {"lock_id": AUDIT_CHAIN_LOCK_ID})
-
-    previous_hash = (await session.execute(_LATEST_HASH)).scalar_one_or_none() or GENESIS_HASH
-
-    record_id = (
-        await session.execute(_ALLOCATE_ID, {"sequence": AUDIT_LOG_ID_SEQUENCE.name})
-    ).scalar_one()
+    tail, allocated_id = (
+        await session.execute(_SELECT_TAIL_AND_ID, {"sequence": AUDIT_LOG_ID_SEQUENCE.name})
+    ).one()
+    previous_hash = tail or GENESIS_HASH
+    record_id = int(allocated_id)
 
     record = AuditLog(
         id=int(record_id),
