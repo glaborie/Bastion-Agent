@@ -42,7 +42,7 @@ from opentelemetry.trace import SpanKind
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agent.dlp.presidio import PresidioDLP, get_dlp
+from agent.dlp.presidio import PresidioDLP, apply_redaction_spans, get_dlp
 from agent.egress.sanitizer import (
     EgressCircuitOpenError,
     EgressResult,
@@ -251,26 +251,32 @@ async def _redact_messages(
     tenant_id: str,
     vault_session: str,
 ) -> tuple[list[ChatMessage], set[str], int]:
-    """Run the deterministic DLP stage over the conversation and every turn.
+    """Redact the conversation and every turn, mapping spans back onto turns.
 
-    An identifier split across two adjacent turns matches neither half, so the
-    conversation is analysed as one text (no separator) for detection, entity
-    types and the ``pii_detected`` decision (ADR-002). The per-turn pass still
-    produces the redacted outbound payload. Tokens are stable per session, so a
-    value found by both passes is counted once.
+    The conversation is analysed as one text so an identifier split across
+    adjacent turns is detected (ADR-002); overlapping spans are applied to every
+    turn they touch. Tokens are stable per session, so each value counts once.
     """
-    conversation = await dlp.redact(
-        "".join(turn.content for turn in messages), vault_session, tenant_id=tenant_id
-    )
+    inputs = [turn.content for turn in messages]
+    conversation = await dlp.redact("".join(inputs), vault_session, tenant_id=tenant_id)
     tokens = {entity.token for entity in conversation.entities}
     entity_types = set(conversation.entity_types)
+    spans = [(entity.start, entity.end, entity.token) for entity in conversation.entities]
 
-    redacted: list[ChatMessage] = []
+    offset = 0
     for turn in messages:
         result = await dlp.redact(turn.content, vault_session, tenant_id=tenant_id)
         entity_types.update(entity.entity_type for entity in result.entities)
         tokens.update(entity.token for entity in result.entities)
-        redacted.append(ChatMessage(role=turn.role, content=result.text, name=turn.name))
+        spans.extend(
+            (offset + entity.start, offset + entity.end, entity.token) for entity in result.entities
+        )
+        offset += len(turn.content)
+
+    redacted = [
+        ChatMessage(role=turn.role, content=content, name=turn.name)
+        for turn, content in zip(messages, apply_redaction_spans(inputs, spans), strict=True)
+    ]
     return redacted, entity_types, len(tokens)
 
 
