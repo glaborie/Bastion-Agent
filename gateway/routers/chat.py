@@ -250,7 +250,7 @@ async def _redact_messages(
     tenant_id: str,
     vault_session: str,
 ) -> tuple[list[ChatMessage], set[str], int]:
-    """Redact the conversation and every turn, mapping spans back onto turns.
+    """Redact the conversation once and map its spans back onto each turn.
 
     The conversation is analysed as one text so an identifier split across
     adjacent turns is detected (ADR-002); overlapping spans are applied to every
@@ -258,25 +258,13 @@ async def _redact_messages(
     """
     inputs = [turn.content for turn in messages]
     conversation = await dlp.redact("".join(inputs), vault_session, tenant_id=tenant_id)
-    tokens = {entity.token for entity in conversation.entities}
-    entity_types = set(conversation.entity_types)
     spans = [(entity.start, entity.end, entity.token) for entity in conversation.entities]
-
-    offset = 0
-    for turn in messages:
-        result = await dlp.redact(turn.content, vault_session, tenant_id=tenant_id)
-        entity_types.update(entity.entity_type for entity in result.entities)
-        tokens.update(entity.token for entity in result.entities)
-        spans.extend(
-            (offset + entity.start, offset + entity.end, entity.token) for entity in result.entities
-        )
-        offset += len(turn.content)
-
     redacted = [
         ChatMessage(role=turn.role, content=content, name=turn.name)
         for turn, content in zip(messages, apply_redaction_spans(inputs, spans), strict=True)
     ]
-    return redacted, entity_types, len(tokens)
+    tokens = {entity.token for entity in conversation.entities}
+    return redacted, set(conversation.entity_types), len(tokens)
 
 
 class _AuditActor(TypedDict):
