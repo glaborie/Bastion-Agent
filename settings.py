@@ -361,11 +361,11 @@ class Settings(BaseSettings):
     omniroute_timeout_seconds: float = 120.0
     omniroute_max_retries: int = 1
     omniroute_retry_backoff_seconds: float = 0.25
-    #: In-flight calls one alias may have; the next call fails fast with 503.
+    #: In-flight calls one alias may have across all gateway replicas (Redis).
     omniroute_max_concurrency: int = 2
-    #: Consecutive timeouts/5xx before an alias' availability breaker opens.
+    #: Consecutive timeouts/5xx before an alias' shared breaker opens.
     omniroute_breaker_failure_threshold: int = 3
-    #: How long an open breaker waits before allowing one half-open probe.
+    #: How long a shared open breaker waits before allowing one half-open probe.
     omniroute_breaker_cooldown_seconds: float = 30.0
     #: One chat turn's wall-clock budget. Default is below the worker's 300 s
     #: ``job_timeout`` so a slow upstream cannot consume the whole worker slot.
