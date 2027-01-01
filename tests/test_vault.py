@@ -53,7 +53,7 @@ async def test_batch_get_or_create_reuses_duplicates_and_existing_tokens() -> No
         ],
     )
     assert tokens == ["{{ENTITY:EMAIL_ADDRESS_1}}", first, "{{ENTITY:EMAIL_ADDRESS_1}}"]
-    assert await vault.get("acme", "s", tokens[0]) == "alice@example.com"
+    assert await vault.restore("acme", "s", f"Hi {tokens[0]}") == "Hi alice@example.com"
 
 
 async def test_different_entity_types_have_independent_counters() -> None:
