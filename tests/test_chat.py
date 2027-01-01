@@ -330,14 +330,23 @@ async def test_caller_authored_system_and_assistant_turns_are_rejected(
 
 
 @pytest.mark.parametrize(
-    ("first", "second", "entity_type"),
+    ("first", "second", "entity_type", "sensitive"),
     [
-        ("Please pay CH93 0076 2011", "6238 5295 7 by Friday.", "IBAN_CODE"),
-        ("Contact alice", "@example.com now", "EMAIL_ADDRESS"),
+        (
+            "Please pay CH93 0076 2011",
+            "6238 5295 7 by Friday.",
+            "IBAN_CODE",
+            ("CH93 0076 2011", "6238 5295 7"),
+        ),
+        ("Contact alice", "@example.com now", "EMAIL_ADDRESS", ("alice", "@example.com")),
     ],
 )
 async def test_split_identifier_routes_local_and_is_recorded(
-    chat_api: Harness, first: str, second: str, entity_type: str
+    chat_api: Harness,
+    first: str,
+    second: str,
+    entity_type: str,
+    sensitive: tuple[str, ...],
 ) -> None:
     """An identifier split across turns is detected as one conversation (ADR-002)."""
     payload = body(first)
@@ -348,6 +357,9 @@ async def test_split_identifier_routes_local_and_is_recorded(
     assert response.status_code == 200, response.text
     assert response.json()["route"] == "local-llama"
     assert chat_api.stub.pii_flags[0] is True
+    outbound = "\n".join(message.content for message in chat_api.stub.sent[0])
+    for fragment in sensitive:
+        assert fragment not in outbound
 
     records = await events(chat_api)
     dlp_record = next(r for r in records if r.event_type is AuditEventType.DLP_REDACTION)

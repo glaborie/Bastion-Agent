@@ -489,6 +489,40 @@ class PresidioDLP:
         return await self._vault.restore(tenant_id, session_id, text)
 
 
+def apply_redaction_spans(texts: Sequence[str], spans: Sequence[tuple[int, int, str]]) -> list[str]:
+    """Replace joined-text spans with tokens in each original turn.
+
+    Overlapping spans are merged and clipped to each turn's range, so a value
+    split across adjacent turns is tokenised in every turn it touches.
+    """
+    merged: list[tuple[int, int, str]] = []
+    for start, end, token in sorted(spans):
+        if merged and start < merged[-1][1]:
+            prev_start, prev_end, prev_token = merged[-1]
+            merged[-1] = (prev_start, max(prev_end, end), prev_token)
+        else:
+            merged.append((start, end, token))
+
+    redacted: list[str] = []
+    offset = 0
+    for text in texts:
+        turn_end = offset + len(text)
+        pieces: list[str] = []
+        cursor = offset
+        for start, end, token in merged:
+            if end <= offset or start >= turn_end:
+                continue
+            clip_start = max(start, offset)
+            clip_end = min(end, turn_end)
+            pieces.append(text[cursor - offset : clip_start - offset])
+            pieces.append(token)
+            cursor = clip_end
+        pieces.append(text[cursor - offset :])
+        redacted.append("".join(pieces))
+        offset = turn_end
+    return redacted
+
+
 def _select_non_overlapping(
     results: Sequence[RecognizerResult], *, text_length: int
 ) -> list[RecognizerResult]:
