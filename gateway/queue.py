@@ -7,6 +7,7 @@ the worker's ``resume_approved_tickets_job`` cron sweep picks the ticket up.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -31,20 +32,24 @@ _RESUME_JOB_PREFIX = "resume:"
 _DEMO_JOB_PREFIX = "demo:"
 
 _pool: ArqRedis | None = None
+_pool_lock = asyncio.Lock()
 
 
 async def get_arq_pool() -> ArqRedis:
     """Return the process-wide ARQ pool, creating it on first use."""
     global _pool
-    if _pool is None:
-        settings = get_settings()
-        redis_settings = arq_redis_settings(settings)
-        # Never let a dashboard request block on a dead Redis: fail fast and let
-        # the worker's sweep do the work later.
-        redis_settings.conn_timeout = int(settings.arq_connection_timeout_seconds)
-        redis_settings.conn_retries = 0
-        _pool = await create_pool(redis_settings)
-    return _pool
+    async with _pool_lock:
+        pool = _pool
+        if pool is None:
+            settings = get_settings()
+            redis_settings = arq_redis_settings(settings)
+            # Never let a dashboard request block on a dead Redis: fail fast and let
+            # the worker's sweep do the work later.
+            redis_settings.conn_timeout = int(settings.arq_connection_timeout_seconds)
+            redis_settings.conn_retries = 0
+            pool = await create_pool(redis_settings)
+            _pool = pool
+        return pool
 
 
 async def enqueue_tool_resume(tenant_id: str, ticket_id: str) -> bool:
