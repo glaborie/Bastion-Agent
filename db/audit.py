@@ -41,6 +41,11 @@ logger = logging.getLogger(__name__)
 _ACQUIRE_CHAIN_LOCK = text("SELECT pg_advisory_xact_lock(:lock_id)")
 _LATEST_HASH = select(AuditLog.record_hash).order_by(AuditLog.id.desc()).limit(1)
 _ALLOCATE_IDS = text("SELECT nextval(CAST(:sequence AS regclass)) FROM generate_series(1, :count)")
+# The single-record path reads the tail hash and allocates its id in one round trip.
+_SELECT_TAIL_AND_ID = text(
+    "SELECT (SELECT record_hash FROM audit_logs ORDER BY id DESC LIMIT 1), "
+    "nextval(CAST(:sequence AS regclass))"
+)
 
 #: Maximum rows one tenant-scoped API verification may materialise. The global
 #: chain pass stays a script/operator operation (ADR-015 decision 5).
