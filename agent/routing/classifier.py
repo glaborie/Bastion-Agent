@@ -280,7 +280,14 @@ _RULES: Final[tuple[_Rule, ...]] = (
     _Rule(
         "commercial",
         3.0,
-        re.compile(r"\b(?:sales pipeline|revenue forecast|margin analysis)\b", re.IGNORECASE),
+        re.compile(
+            r"\b(?:sales pipeline|revenue forecast|margin analysis|"
+            r"(?:earnings|profit|revenue|margin|sales)\s+"
+            r"(?:projection|projections|forecast|forecasts|guidance|estimate|estimates)|"
+            r"quarterly (?:results|earnings)|"
+            r"financial (?:results|projections?|forecasts?|outlook))\b",
+            re.IGNORECASE,
+        ),
     ),
     _Rule(
         # Contract language is corporate-confidential by content: a supplier
@@ -291,7 +298,7 @@ _RULES: Final[tuple[_Rule, ...]] = (
         3.0,
         re.compile(
             r"\b(?:indemnif\w*|indemnit(?:y|ies)|force majeure|governing law|"
-            r"limitation of liability|unlimited liability|liability cap|"
+            r"limitation of liability|unlimited liability|liability (?:cap|provisions?|clauses?)|"
             r"master services agreement|warrant(?:y|ies) clause|warranty period)\b",
             re.IGNORECASE,
         ),
@@ -322,6 +329,10 @@ _RULES: Final[tuple[_Rule, ...]] = (
 )
 
 _RULE_MODEL: Final[str] = "semantic-rules"
+
+# The rule table is data, not logic; the module crossed pylint's 1000-line cap
+# when the commercial/contract markers were widened for issue #193.
+# pylint: disable=too-many-lines
 
 
 class _OnnxGraph:

@@ -144,6 +144,19 @@ def test_unmarked_corporate_content_is_confidential_by_content(prompt: str) -> N
     assert result.matched, "the verdict must carry the rule evidence"
 
 
+def test_paraphrased_financial_and_legal_text_is_confidential_by_content() -> None:
+    """Issue #193: a paraphrased memo without a marking still routes local."""
+    prompt = (
+        "For the upcoming quarter, the earnings projection for the Nightingale "
+        "initiative amounts to 12.4 million Swiss francs. Committee members will "
+        "examine the liability provisions."
+    )
+    result = classifier().classify(prompt)
+    assert result.label is Sensitivity.CONFIDENTIAL
+    assert result.model == "semantic-rules"
+    assert set(result.matched) >= {"commercial", "contract_legal"}
+
+
 def test_one_domain_marker_routes_local_and_only_a_codename_stays_borderline() -> None:
     """ADR-011 decision 4: substance weighs 3.0, an identifier 2.0."""
     forecast = classifier().classify("Our quarterly revenue forecast is attached.")
