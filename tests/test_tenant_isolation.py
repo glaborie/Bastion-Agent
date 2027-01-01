@@ -53,8 +53,7 @@ async def test_vault_token_cannot_be_read_by_another_tenant(
     _sanitizer, vault, _redis = tenancy_env
     token = await vault.get_or_create(ACME, "same-session", "EMAIL_ADDRESS", "alice@example.com")
 
-    assert await vault.get(ACME, "same-session", token) == "alice@example.com"
-    assert await vault.get(GLOBEX, "same-session", token) is None
+    assert await vault.restore(ACME, "same-session", f"Hello {token}") == "Hello alice@example.com"
     assert await vault.restore(GLOBEX, "same-session", f"Hello {token}") == f"Hello {token}"
     assert vault._keys(ACME, "same-session")[0].startswith("vault:acme:")
     assert "vault:globex:" in vault._keys(GLOBEX, "same-session")[0]
@@ -73,8 +72,8 @@ async def test_ciphertext_copied_to_another_tenant_fails_authentication(
     # Same tenant session and token name, different tenant: the AAD must reject it.
     await redis.hset(globex_key, token, ciphertext)
     with pytest.raises(VaultDecryptionError):
-        await vault.get(GLOBEX, "same-session", token)
-    assert await vault.get(ACME, "same-session", token) == "alice@example.com"
+        await vault.restore(GLOBEX, "same-session", f"Hello {token}")
+    assert await vault.restore(ACME, "same-session", f"Hello {token}") == "Hello alice@example.com"
 
 
 async def test_canary_and_quarantine_are_tenant_scoped(

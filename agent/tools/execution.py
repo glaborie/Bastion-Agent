@@ -52,7 +52,6 @@ from db.models import (
     hash_approval_token,
     sign_approval_token,
     utcnow,
-    verify_approval_token,
 )
 from settings import get_settings
 
@@ -402,20 +401,6 @@ async def approved_ticket_ids(
     return list((await session.execute(statement)).scalars())
 
 
-def verify_ticket_token(ticket: PendingApproval, token: str) -> bool:
-    """Check a capability token against a persisted ticket (constant time)."""
-    settings = get_settings()
-    if not hmac.compare_digest(hash_approval_token(token), ticket.approval_token_hash):
-        return False
-    return verify_approval_token(
-        token=token,
-        ticket_id=ticket.ticket_id,
-        request_fingerprint=ticket.request_fingerprint,
-        expires_at=ticket.token_expires_at,
-        secret=settings.approval_hmac_secret.get_secret_value(),
-    )
-
-
 # ---------------------------------------------------------------------------
 # Internals
 # ---------------------------------------------------------------------------
@@ -670,7 +655,6 @@ async def _suspend(
         status=ToolStatus.APPROVAL_PENDING,
         tool_name=definition.name,
         ticket_id=str(ticket_id),
-        approval_token=token,
         expires_at=expires_at,
     )
 

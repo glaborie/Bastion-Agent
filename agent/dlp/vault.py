@@ -182,18 +182,6 @@ class TokenVault:
         """Return the stable marker for ``value``, creating it if necessary."""
         return (await self.get_or_create_many(tenant_id, session_id, [(entity_type, value)]))[0]
 
-    async def get(self, tenant_id: str, session_id: str, token: str) -> str | None:
-        """Decrypt one marker; ``None`` when the tenant/session never created it."""
-        tenant = normalise_tenant_id(tenant_id)
-        self._validate_session(session_id)
-        if not TOKEN_PATTERN.fullmatch(token):
-            return None
-        vault_key, _reverse_key, _seq_key = self._keys(tenant, session_id)
-        ciphertext = await self._redis.hget(vault_key, token)
-        if not isinstance(ciphertext, str):
-            return None
-        return self._decrypt(tenant, session_id, token, ciphertext)
-
     async def restore(self, tenant_id: str, session_id: str, text: str) -> str:
         """Replace every known marker in ``text`` with its plaintext."""
         tenant = normalise_tenant_id(tenant_id)

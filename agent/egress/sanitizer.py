@@ -283,10 +283,6 @@ class EgressSanitizer:
             disclosure_claim=claim,
         )
 
-    async def restore(self, text: str, session_id: str, *, tenant_id: str) -> str:
-        """Restore markers for an authorised recipient (no canary scan)."""
-        return await self._vault.restore(tenant_id, session_id, text)
-
     # -- internals ---------------------------------------------------------
     def _key(self, tenant_id: str, kind: str, session_id: str) -> str:
         tenant = normalise_tenant_id(tenant_id)

@@ -39,7 +39,6 @@ from agent.tools.execution import (
     expire_stale_approvals,
     request_tool_execution,
     resume_approved_tool,
-    verify_ticket_token,
 )
 from db.audit import verify_audit_chain
 from db.models import (
@@ -48,7 +47,6 @@ from db.models import (
     AuditLog,
     PendingApproval,
     fingerprint_request,
-    hash_approval_token,
     utcnow,
 )
 from gateway.approvals import ApprovalDecisionError, decide_ticket, list_recently_decided
@@ -209,7 +207,6 @@ async def test_write_tool_suspends_and_binds_the_request(session: AsyncSession, 
     assert result.status is ToolStatus.APPROVAL_PENDING
     assert not result.executed
     assert result.ticket_id is not None
-    assert result.approval_token is not None
     assert result.expires_at is not None
     remaining = (result.expires_at - utcnow()).total_seconds()
     assert 880 <= remaining <= 905
@@ -222,9 +219,6 @@ async def test_write_tool_suspends_and_binds_the_request(session: AsyncSession, 
     assert ticket.request_fingerprint == fingerprint_request(
         "execute_file_write", ARGUMENTS, server="builtin"
     )
-    assert ticket.approval_token_hash == hash_approval_token(result.approval_token)
-    assert verify_ticket_token(ticket, result.approval_token)
-    assert not verify_ticket_token(ticket, "v1.not-the-token")
 
     assert not (workspace / "reports/q3.txt").exists()
 
