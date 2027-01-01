@@ -482,6 +482,27 @@ async def test_readonly_caller_cannot_use_the_chat_endpoint(chat_api: Harness) -
     assert chat_api.stub.route_calls == 0
 
 
+async def test_multi_turn_dlp_analyses_the_conversation_once(
+    chat_api: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dlp = chat_api.state["dlp"]
+    original = dlp.redact
+    calls: list[str] = []
+
+    async def counting_redact(text: str, session_id: str, *, tenant_id: str) -> object:
+        calls.append(text)
+        return await original(text, session_id, tenant_id=tenant_id)
+
+    monkeypatch.setattr(dlp, "redact", counting_redact)
+    payload = body("Hello there")
+    payload["messages"].append({"role": "user", "content": "How are you today?"})
+
+    response = await chat_api.client.post("/v1/chat", json=payload)
+
+    assert response.status_code == 200, response.text
+    assert len(calls) == 1
+
+
 async def test_oversized_conversation_is_rejected_before_dlp(chat_api: Harness) -> None:
     payload = body("a" * 30_000)
     payload["messages"].append({"role": "user", "content": "b" * 30_000})
