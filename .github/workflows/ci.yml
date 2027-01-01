@@ -379,7 +379,13 @@ jobs:
       # Exit 1: unignored advisories. Exit 2: the audit could not run.
       - name: Audit uv.lock against OSV
         if: needs.changes.outputs.osv == 'true'
-        run: uv run --no-sync python scripts/update_threat_intel.py
+        run: |
+          # Accepted risk (review 2027-01-01): GHSA-rr9w-vmjp-9cg9 / CVE-2026-137940
+          # is a Pillow ImageMath SIGFPE in the optional pdf ingest extra
+          # (markitdown -> pdfplumber -> pillow). No fixed release exists yet;
+          # upgrade pillow and drop this ignore as soon as one is published.
+          uv run --no-sync python scripts/update_threat_intel.py \
+            --ignore GHSA-rr9w-vmjp-9cg9
 
       - name: Upload advisory report
         if: always() && needs.changes.outputs.osv == 'true'
