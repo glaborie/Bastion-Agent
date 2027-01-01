@@ -75,6 +75,7 @@ from gateway.rate_limit import (
     get_rate_limiter,
     rate_limit,
     refusal_headers,
+    settle_chat_tokens,
     settled_tokens,
 )
 from gateway.routers.chat_responses import CHAT_RESPONSES
@@ -250,7 +251,7 @@ async def _redact_messages(
     tenant_id: str,
     vault_session: str,
 ) -> tuple[list[ChatMessage], set[str], int]:
-    """Redact the conversation and every turn, mapping spans back onto turns.
+    """Redact the conversation once and map its spans back onto each turn.
 
     The conversation is analysed as one text so an identifier split across
     adjacent turns is detected (ADR-002); overlapping spans are applied to every
@@ -258,25 +259,13 @@ async def _redact_messages(
     """
     inputs = [turn.content for turn in messages]
     conversation = await dlp.redact("".join(inputs), vault_session, tenant_id=tenant_id)
-    tokens = {entity.token for entity in conversation.entities}
-    entity_types = set(conversation.entity_types)
     spans = [(entity.start, entity.end, entity.token) for entity in conversation.entities]
-
-    offset = 0
-    for turn in messages:
-        result = await dlp.redact(turn.content, vault_session, tenant_id=tenant_id)
-        entity_types.update(entity.entity_type for entity in result.entities)
-        tokens.update(entity.token for entity in result.entities)
-        spans.extend(
-            (offset + entity.start, offset + entity.end, entity.token) for entity in result.entities
-        )
-        offset += len(turn.content)
-
     redacted = [
         ChatMessage(role=turn.role, content=content, name=turn.name)
         for turn, content in zip(messages, apply_redaction_spans(inputs, spans), strict=True)
     ]
-    return redacted, entity_types, len(tokens)
+    tokens = {entity.token for entity in conversation.entities}
+    return redacted, set(conversation.entity_types), len(tokens)
 
 
 class _AuditActor(TypedDict):
@@ -639,11 +628,12 @@ async def _complete(
                 }
             )
         )
+        subject = state.rate_limit_subject or state.actor_id
         reserved = 0
         if settings.rate_limit_enabled:
             try:
                 reservation = await limiter.reserve(
-                    state.rate_limit_subject or state.actor_id,
+                    subject,
                     tokens=requested_tokens,
                     capacity=settings.rate_limit_chat_tokens_per_window,
                     window_seconds=settings.rate_limit_window_seconds,
@@ -689,6 +679,8 @@ async def _complete(
                 deadline=deadline,
             )
         except RoutingError as exc:
+            if reserved:
+                await settle_chat_tokens(limiter, subject, -reserved, settings)
             model_span.set_attribute("error.type", type(exc).__name__)
             logger.warning("Model completion failed", extra={"route": decision.alias})
             if decision.override == "pii_detected":
@@ -710,6 +702,10 @@ async def _complete(
                     "local model unavailable for a PII-bearing prompt",
                 ) from exc
             raise HTTPException(exc.http_status, exc.http_detail) from exc
+        except BaseException:  # pylint: disable=broad-exception-caught
+            if reserved:
+                await settle_chat_tokens(limiter, subject, -reserved, settings)
+            raise
         model_span.set_attributes(
             completion_attributes(completion, requested=decision.primary_model or decision.alias)
         )
@@ -722,18 +718,9 @@ async def _complete(
                 completion_tokens=completion.completion_tokens,
                 total_tokens=completion.total_tokens,
             )
-            try:
-                remaining = await limiter.settle(
-                    state.rate_limit_subject or state.actor_id,
-                    delta=0 if consumed is None else consumed - reserved,
-                    capacity=settings.rate_limit_chat_tokens_per_window,
-                    window_seconds=settings.rate_limit_window_seconds,
-                )
-            except RateLimitUnavailable:
-                logger.warning(
-                    "Token budget settlement failed",
-                    extra={"subject": state.actor_id, "tokens_reserved": reserved},
-                )
+            delta = 0 if consumed is None else consumed - reserved
+            remaining = await settle_chat_tokens(limiter, subject, delta, settings)
+            if remaining is None:
                 model_span.set_attribute("bastion.rate_limit.settle_failed", True)
             else:
                 model_span.set_attributes(

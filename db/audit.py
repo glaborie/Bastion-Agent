@@ -13,7 +13,7 @@ commit or both roll back.
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final
@@ -39,11 +39,8 @@ from db.tenancy import TenantIdError, normalise_tenant_id
 logger = logging.getLogger(__name__)
 
 _ACQUIRE_CHAIN_LOCK = text("SELECT pg_advisory_xact_lock(:lock_id)")
-# The tail read and identifier allocation share one round trip after the lock.
-_SELECT_TAIL_AND_ID = text(
-    "SELECT (SELECT record_hash FROM audit_logs ORDER BY id DESC LIMIT 1), "
-    "nextval(CAST(:sequence AS regclass))"
-)
+_LATEST_HASH = select(AuditLog.record_hash).order_by(AuditLog.id.desc()).limit(1)
+_ALLOCATE_IDS = text("SELECT nextval(CAST(:sequence AS regclass)) FROM generate_series(1, :count)")
 
 #: Maximum rows one tenant-scoped API verification may materialise. The global
 #: chain pass stays a script/operator operation (ADR-015 decision 5).
@@ -165,6 +162,100 @@ async def append_audit_event(
     if escrow and payload is not None:
         await record_payload_escrow(session, record, payload, kind=escrow_kind)
     return record
+
+
+@dataclass(frozen=True, slots=True)
+class AuditEventDraft:
+    """One record for :func:`append_audit_events` (same fields, no escrow)."""
+
+    event_type: AuditEventType
+    session_id: str | None = None
+    payload: Any | None = None
+    payload_hash: str | None = None
+    metadata_json: Mapping[str, Any] | None = None
+    timestamp: datetime | None = None
+
+
+async def append_audit_events(
+    session: AsyncSession,
+    *,
+    actor_id: str,
+    tenant_id: str,
+    events: Sequence[AuditEventDraft],
+    actor_type: str = "human",
+    agent_id: str | None = None,
+    owner_sub: str | None = None,
+) -> list[AuditLog]:
+    """Append several hash-chained records in one flush under one chain lock.
+
+    The bulk path hashes each draft the same way as :func:`append_audit_event`
+    but does not support escrow; callers that need escrowed payloads use the
+    single-record path.
+    """
+    if not actor_id or not actor_id.strip():
+        raise AuditChainError("actor_id is required for every audit record")
+    try:
+        tenant = normalise_tenant_id(tenant_id)
+    except TenantIdError as exc:
+        raise AuditChainError("tenant_id is required for every audit record") from exc
+    if not events:
+        return []
+    for event in events:
+        if event.payload is not None and event.payload_hash is not None:
+            raise AuditChainError("pass either payload or payload_hash, not both")
+
+    await session.execute(_ACQUIRE_CHAIN_LOCK, {"lock_id": AUDIT_CHAIN_LOCK_ID})
+    previous_hash = (await session.execute(_LATEST_HASH)).scalar_one_or_none() or GENESIS_HASH
+    raw_ids = (
+        await session.execute(
+            _ALLOCATE_IDS, {"sequence": AUDIT_LOG_ID_SEQUENCE.name, "count": len(events)}
+        )
+    ).scalars()
+    record_ids = sorted(int(record_id) for record_id in raw_ids)
+
+    records: list[AuditLog] = []
+    for record_id, event in zip(record_ids, events, strict=True):
+        resolved_payload_hash = (
+            event.payload_hash
+            if event.payload_hash is not None
+            else hash_payload(event.payload if event.payload is not None else {})
+        )
+        metadata = dict(event.metadata_json or {})
+        record = AuditLog(
+            id=record_id,
+            timestamp=event.timestamp or utcnow(),
+            session_id=event.session_id,
+            tenant_id=tenant,
+            actor_id=actor_id,
+            actor_type=actor_type,
+            agent_id=agent_id,
+            owner_sub=owner_sub,
+            event_type=event.event_type,
+            payload_hash=resolved_payload_hash,
+            hash_version=CURRENT_HASH_VERSION,
+            metadata_hash=hash_payload(metadata),
+            metadata_json=metadata,
+            previous_hash=previous_hash,
+            record_hash="",
+        )
+        record.record_hash = compute_record_hash(
+            record_id=record.id,
+            timestamp=record.timestamp,
+            actor_id=record.actor_id,
+            event_type=str(record.event_type),
+            payload_hash=record.payload_hash,
+            previous_hash=record.previous_hash,
+            hash_version=record.hash_version,
+            metadata_hash=record.metadata_hash,
+            actor_type=record.actor_type,
+            agent_id=record.agent_id,
+            owner_sub=record.owner_sub,
+        )
+        previous_hash = record.record_hash
+        records.append(record)
+    session.add_all(records)
+    await session.flush()
+    return records
 
 
 async def verify_audit_chain(

@@ -7,6 +7,7 @@ payload leaves no audit row, no ticket and no execution behind.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import uuid
 from collections.abc import Iterator
@@ -18,6 +19,7 @@ from fakeredis import FakeAsyncRedis
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+import gateway.queue as queue_module
 from agent.job_auth import (
     DEMO_JOB,
     RESUME_JOB,
@@ -409,6 +411,26 @@ async def test_the_gateway_mints_a_verifiable_resume_job(monkeypatch) -> None:
         signature=captured["job_signature"],
         secret=SECRET,
     )
+
+
+async def test_get_arq_pool_creates_one_pool_under_concurrency(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    created: list[object] = []
+
+    async def fake_create_pool(_settings: object) -> object:
+        await asyncio.sleep(0.01)
+        pool = object()
+        created.append(pool)
+        return pool
+
+    monkeypatch.setattr(queue_module, "create_pool", fake_create_pool)
+    monkeypatch.setattr(queue_module, "_pool", None)
+    first, second = await asyncio.gather(queue_module.get_arq_pool(), queue_module.get_arq_pool())
+    third = await queue_module.get_arq_pool()
+
+    assert len(created) == 1
+    assert first is second is third
 
 
 async def test_the_signing_key_is_not_the_approval_key() -> None:

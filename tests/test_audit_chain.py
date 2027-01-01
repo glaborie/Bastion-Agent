@@ -16,7 +16,7 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from db.audit import append_audit_event, verify_audit_chain
+from db.audit import AuditEventDraft, append_audit_event, append_audit_events, verify_audit_chain
 from db.models import (
     GENESIS_HASH,
     AuditEventType,
@@ -345,6 +345,28 @@ async def test_windowed_verification_checks_only_the_tail(session: AsyncSession)
     verification = await verify_audit_chain(session, limit=2)
     assert verification.ok is True
     assert verification.checked == 2
+
+
+@pytest.mark.integration
+@requires_database
+async def test_bulk_append_chains_records_in_order(session: AsyncSession) -> None:
+    drafts = [
+        AuditEventDraft(
+            event_type=AuditEventType.INPUT_RECEIVED,
+            payload={"n": index},
+            metadata_json={"index": index},
+        )
+        for index in range(3)
+    ]
+
+    records = await append_audit_events(session, actor_id="alice", tenant_id="acme", events=drafts)
+    await session.commit()
+
+    assert [int(record.id) for record in records] == sorted(int(record.id) for record in records)
+    assert [record.metadata_json["index"] for record in records] == [0, 1, 2]
+    verification = await verify_audit_chain(session)
+    assert verification.ok is True
+    assert verification.checked == 3
 
 
 @pytest.mark.integration

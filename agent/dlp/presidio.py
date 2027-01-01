@@ -449,16 +449,12 @@ class PresidioDLP:
         if not spans:
             return RedactionResult(text=text, language=language, ner_skipped=plan.ner_skipped)
 
+        values = [(result.entity_type, text[result.start : result.end]) for result in spans]
+        tokens = await self._vault.get_or_create_many(tenant_id, session_id, values)
         pieces: list[str] = []
         entities: list[RedactionEntity] = []
         cursor = 0
-        for result in spans:
-            token = await self._vault.get_or_create(
-                tenant_id,
-                session_id,
-                result.entity_type,
-                text[result.start : result.end],
-            )
+        for result, token in zip(spans, tokens, strict=True):
             pieces.append(text[cursor : result.start])
             pieces.append(token)
             entities.append(
