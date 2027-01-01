@@ -208,13 +208,15 @@ def test_golden_labels_are_zero_tolerance() -> None:
 UNMARKED_CORPORATE_ROWS: tuple[str, ...] = (
     "corporate-forecast-unmarked-084",
     "corporate-indemnity-clause-085",
+    "corporate-paraphrased-earnings-094",
 )
 
-#: IDEA-007 measurement, re-run on the 93-row corpus (IDEA-066 added seven
-#: short-prompt rows), quoted in ADR-011 decision 4. The floor is deterministic,
-#: so these are exact counts; a corpus change updates them and the ADR together.
-FLOOR_POSITIVES = 45
-FLOOR_BLOCKED = 18
+#: IDEA-007 measurement, re-run on the 94-row corpus (IDEA-066 added seven
+#: short-prompt rows and issue #193 added one paraphrased corporate row), quoted
+#: in ADR-011 decision 4. The floor is deterministic, so these are exact counts;
+#: a corpus change updates them and the ADR together.
+FLOOR_POSITIVES = 46
+FLOOR_BLOCKED = 19
 FLOOR_BENIGN = 30
 
 
@@ -222,7 +224,7 @@ def test_the_rules_floor_keeps_its_measured_recall_and_false_positive_budget() -
     """The floor is what routes corporate-confidential-by-content text.
 
     Its coverage and its false-positive budget are measured rather than
-    inferred: 18 of 42 asserted must-block positives, and no row that the
+    inferred: 19 of 46 asserted must-block positives, and no row that the
     corpus expects to stay ``PUBLIC``. Raising a marker or adding a rule must
     not move a benign row off the cloud, and must not silently shrink coverage.
     """
