@@ -556,8 +556,8 @@ services:
       # `otel-collector-export.yaml` adds Langfuse and Arize.
       - ./config/otel/${OTEL_REMOTE_EXPORT_CONFIG:-otel-collector-no-export.yaml}:/etc/otelcol/export.yaml:ro
     ports:
-      - "127.0.0.1:4317:4317"
-      - "127.0.0.1:4318:4318"
+      - "127.0.0.1:${OTEL_GRPC_PORT:-4317}:4317"
+      - "127.0.0.1:${OTEL_HTTP_PORT:-4318}:4318"
     # Distroless image: no shell/curl, so an in-container healthcheck is
     # impossible. The collector exposes `health_check` on :13133 for external
     # probes, and consumers treat tracing as best-effort (service_started).
