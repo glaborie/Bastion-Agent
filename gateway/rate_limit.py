@@ -268,6 +268,22 @@ class RateLimiter:
         return int(str(reply))
 
 
+async def settle_chat_tokens(
+    limiter: RateLimiter, principal_id: str, delta: int, settings: Settings
+) -> int | None:
+    """Best-effort settlement: new balance, or ``None`` when Redis failed."""
+    try:
+        return await limiter.settle(
+            principal_id,
+            delta=delta,
+            capacity=settings.rate_limit_chat_tokens_per_window,
+            window_seconds=settings.rate_limit_window_seconds,
+        )
+    except RateLimitUnavailable:
+        logger.warning("Token budget settlement failed", extra={"subject": principal_id})
+        return None
+
+
 def estimate_prompt_tokens(messages: Iterable[ChatMessageLike]) -> int:
     """Conservative token estimate for a prompt: ``ceil(chars / 4)`` + 4 each.
 
