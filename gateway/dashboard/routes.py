@@ -12,12 +12,12 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent.demo.scenarios import SCENARIOS
-from db.audit import append_audit_event
+from db.audit import AuditEventDraft, append_audit_event, append_audit_events
 from db.escrow import (
     EscrowDecryptionError,
     EscrowExpiredError,
-    EscrowNotFoundError,
-    read_payload_escrow,
+    decrypt_payload_escrow,
+    load_payload_escrows,
 )
 from db.models import AuditEventType
 from db.session import get_db_session
@@ -265,10 +265,10 @@ async def handoff_transcript(
 ) -> HTMLResponse:
     """Render the escrowed transcript of one handoff for an admin.
 
-    Escrow is the only source of the text: each read goes through
-    ``read_payload_escrow`` and appends its own ``ESCROW_ACCESSED`` row, exactly
-    like ``POST /api/audit/{id}/escrow``. With no live row the page says so and
-    shows nothing, rather than failing on click.
+    Escrow is the only source of the text: the rows are loaded in one query,
+    each decrypt creates its own ``ESCROW_ACCESSED`` record (appended in one
+    batch), and the transcripts are rendered from that transaction. With no live
+    row the page says so and shows nothing, rather than failing on click.
     """
     conversation_id = _conversation_id(conversation_id)
     settings = get_settings()
@@ -278,16 +278,24 @@ async def handoff_transcript(
         conversation_id=conversation_id,
         limit=settings.handoff_transcript_max_records,
     )
+    escrows = await load_payload_escrows(
+        session,
+        audit_log_ids=[int(row.id) for row in rows],
+        tenant_id=context.tenant_id,
+    )
     turns: list[tuple[str, str]] = []
+    accessed: list[AuditEventDraft] = []
     emitted = 0
     for row in rows:
-        try:
-            escrow = await read_payload_escrow(
-                session, audit_log_id=int(row.id), tenant_id=context.tenant_id
-            )
-        except (EscrowNotFoundError, EscrowExpiredError):
+        escrow_row = escrows.get(int(row.id))
+        if escrow_row is None:
             # A gap is shown where the turn was, not hidden: the operator needs
             # to know the transcript is incomplete rather than short.
+            turns.append(("unavailable", f"audit row {int(row.id)}: escrow expired or missing"))
+            continue
+        try:
+            escrow = decrypt_payload_escrow(escrow_row)
+        except EscrowExpiredError:
             turns.append(("unavailable", f"audit row {int(row.id)}: escrow expired or missing"))
             continue
         except EscrowDecryptionError as exc:
@@ -303,13 +311,12 @@ async def handoff_transcript(
             "kind": escrow.kind.value,
             "outcome": "decrypted",
         }
-        await append_audit_event(
-            session,
-            actor_id=context.actor_id,
-            tenant_id=context.tenant_id,
-            event_type=AuditEventType.ESCROW_ACCESSED,
-            payload=evidence,
-            metadata_json=evidence,
+        accessed.append(
+            AuditEventDraft(
+                event_type=AuditEventType.ESCROW_ACCESSED,
+                payload=evidence,
+                metadata_json=evidence,
+            )
         )
         if row.event_type is AuditEventType.INPUT_RECEIVED:
             messages = escrow.payload if isinstance(escrow.payload, list) else []
@@ -327,6 +334,13 @@ async def handoff_transcript(
             emitted = max(emitted, len(messages))
         elif isinstance(escrow.payload, str):
             turns.append(("assistant", escrow.payload))
+    if accessed:
+        await append_audit_events(
+            session,
+            actor_id=context.actor_id,
+            tenant_id=context.tenant_id,
+            events=accessed,
+        )
     await session.commit()
     return render(
         request,

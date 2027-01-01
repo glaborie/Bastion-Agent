@@ -26,6 +26,7 @@ import hmac
 import logging
 import os
 import re
+from collections.abc import Sequence
 from typing import Any, Final, Protocol, cast
 
 from cryptography.exceptions import InvalidTag
@@ -88,48 +89,98 @@ class TokenVault:
         self._aes = AESGCM(key)
 
     # -- public API -------------------------------------------------------
+    async def get_or_create_many(
+        self,
+        tenant_id: str,
+        session_id: str,
+        items: Sequence[tuple[str, str]],
+    ) -> list[str]:
+        """Return stable markers for ``(entity_type, value)`` pairs in one batch."""
+        tenant = normalise_tenant_id(tenant_id)
+        self._validate_session(session_id)
+        validated: list[tuple[str, str]] = []
+        for entity_type, value in items:
+            entity = self._validate_entity_type(entity_type)
+            if not isinstance(value, str) or not value:
+                raise ValueError("entity value must be a non-empty string")
+            validated.append((entity, value))
+        if not validated:
+            return []
+
+        unique: list[tuple[str, str]] = []
+        positions: list[int] = []
+        index_by_key: dict[tuple[str, str], int] = {}
+        for key in validated:
+            position = index_by_key.get(key)
+            if position is None:
+                position = len(unique)
+                index_by_key[key] = position
+                unique.append(key)
+            positions.append(position)
+
+        vault_key, reverse_key, seq_key = self._keys(tenant, session_id)
+        digests = [self._value_digest(entity, value) for entity, value in unique]
+        pipe = self._redis.pipeline()
+        for digest in digests:
+            pipe.hget(reverse_key, digest)
+        existing = await pipe.execute()
+        resolved: list[str | None] = [
+            value if isinstance(value, str) and value else None for value in existing
+        ]
+
+        missing = [index for index, token in enumerate(resolved) if token is None]
+        if not missing:
+            await self._refresh(vault_key, reverse_key, seq_key)
+            return cast(list[str], [resolved[position] for position in positions])
+
+        pipe = self._redis.pipeline()
+        for index in missing:
+            pipe.hincrby(seq_key, unique[index][0], 1)
+        allocated = await pipe.execute()
+        for index, number in zip(missing, allocated, strict=True):
+            resolved[index] = f"{{{{ENTITY:{unique[index][0]}_{int(number)}}}}}"
+
+        pipe = self._redis.pipeline()
+        for index in missing:
+            token = resolved[index]
+            assert token is not None
+            ciphertext = self._encrypt(tenant, session_id, token, unique[index][1])
+            pipe.hset(vault_key, token, ciphertext)
+        pipe.expire(vault_key, self._ttl)
+        await pipe.execute()
+
+        pipe = self._redis.pipeline()
+        for index in missing:
+            token = resolved[index]
+            assert token is not None
+            pipe.hsetnx(reverse_key, digests[index], token)
+        wins = await pipe.execute()
+        losers = [index for index, won in zip(missing, wins, strict=True) if not won]
+        if losers:
+            pipe = self._redis.pipeline()
+            for index in losers:
+                pipe.hget(reverse_key, digests[index])
+            winners = await pipe.execute()
+            orphans: list[str] = []
+            for index, winner in zip(losers, winners, strict=True):
+                token = resolved[index]
+                assert token is not None
+                if isinstance(winner, str) and winner and winner != token:
+                    resolved[index] = winner
+                    orphans.append(token)
+                else:
+                    raise VaultError("reverse index lost a concurrent write")
+            if orphans:
+                await self._redis.hdel(vault_key, *orphans)
+
+        await self._refresh(vault_key, reverse_key, seq_key)
+        return cast(list[str], [resolved[position] for position in positions])
+
     async def get_or_create(
         self, tenant_id: str, session_id: str, entity_type: str, value: str
     ) -> str:
         """Return the stable marker for ``value``, creating it if necessary."""
-        tenant = normalise_tenant_id(tenant_id)
-        self._validate_session(session_id)
-        entity = self._validate_entity_type(entity_type)
-        if not isinstance(value, str) or not value:
-            raise ValueError("entity value must be a non-empty string")
-
-        vault_key, reverse_key, seq_key = self._keys(tenant, session_id)
-        digest = self._value_digest(entity, value)
-
-        existing = await self._redis.hget(reverse_key, digest)
-        if isinstance(existing, str) and existing:
-            await self._refresh(vault_key, reverse_key, seq_key)
-            return existing
-
-        index = await self._redis.hincrby(seq_key, entity, 1)
-        token = f"{{{{ENTITY:{entity}_{index}}}}}"
-        ciphertext = self._encrypt(tenant, session_id, token, value)
-
-        # Store the ciphertext before publishing the reverse index entry, so a
-        # concurrent reader can never resolve a token that has no value yet.
-        pipe = self._redis.pipeline()
-        pipe.hset(vault_key, token, ciphertext)
-        pipe.expire(vault_key, self._ttl)
-        await pipe.execute()
-
-        # Concurrency: the first writer wins; a loser adopts the winner's token
-        # and removes its own orphaned ciphertext.
-        won = await self._redis.hsetnx(reverse_key, digest, token)
-        if not won:
-            winner = await self._redis.hget(reverse_key, digest)
-            if isinstance(winner, str) and winner and winner != token:
-                await self._redis.hdel(vault_key, token)
-                await self._refresh(vault_key, reverse_key, seq_key)
-                return winner
-            raise VaultError("reverse index lost a concurrent write")
-
-        await self._refresh(vault_key, reverse_key, seq_key)
-        return token
+        return (await self.get_or_create_many(tenant_id, session_id, [(entity_type, value)]))[0]
 
     async def restore(self, tenant_id: str, session_id: str, text: str) -> str:
         """Replace every known marker in ``text`` with its plaintext."""

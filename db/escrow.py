@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Final
@@ -230,6 +231,54 @@ async def record_payload_escrow(
     return row
 
 
+async def load_payload_escrows(
+    session: AsyncSession,
+    *,
+    audit_log_ids: Sequence[int],
+    tenant_id: str,
+) -> dict[int, PayloadEscrow]:
+    """Load the escrow rows for a set of audit records in one query."""
+    try:
+        tenant = normalise_tenant_id(tenant_id)
+    except TenantIdError as exc:
+        raise EscrowNotFoundError("invalid tenant id") from exc
+    ids = [int(audit_log_id) for audit_log_id in audit_log_ids]
+    if not ids:
+        return {}
+    statement = select(PayloadEscrow).where(
+        PayloadEscrow.audit_log_id.in_(ids),
+        PayloadEscrow.tenant_id == tenant,
+    )
+    rows = (await session.execute(statement)).scalars()
+    return {int(row.audit_log_id): row for row in rows}
+
+
+def decrypt_payload_escrow(row: PayloadEscrow, *, now: datetime | None = None) -> EscrowRecord:
+    """Decrypt one loaded escrow row, refusing expired or tampered entries."""
+    if row.expires_at <= (now or utcnow()):
+        raise EscrowExpiredError(f"escrow row for audit record {row.audit_log_id} has expired")
+    plaintext = get_payload_escrow_codec().decrypt(
+        audit_log_id=int(row.audit_log_id),
+        payload_hash=row.payload_hash,
+        tenant_id=row.tenant_id,
+        kind=row.kind,
+        nonce=row.nonce,
+        ciphertext=row.ciphertext,
+    )
+    payload = _decode_payload(plaintext)
+    if hash_payload(payload) != row.payload_hash:
+        # The ciphertext authenticated, but the plaintext no longer matches the
+        # ledger hash. Report a failed read rather than a plausible-looking one.
+        raise EscrowDecryptionError("decrypted payload does not match payload_hash")
+    return EscrowRecord(
+        payload=payload,
+        audit_log_id=int(row.audit_log_id),
+        kind=row.kind,
+        payload_hash=row.payload_hash,
+        expires_at=row.expires_at,
+    )
+
+
 async def read_payload_escrow(
     session: AsyncSession,
     *,
@@ -256,29 +305,7 @@ async def read_payload_escrow(
     ).scalar_one_or_none()
     if row is None:
         raise EscrowNotFoundError(f"no escrow row for audit record {audit_log_id}")
-    if row.expires_at <= (now or utcnow()):
-        raise EscrowExpiredError(f"escrow row for audit record {audit_log_id} has expired")
-
-    plaintext = get_payload_escrow_codec().decrypt(
-        audit_log_id=int(row.audit_log_id),
-        payload_hash=row.payload_hash,
-        tenant_id=row.tenant_id,
-        kind=row.kind,
-        nonce=row.nonce,
-        ciphertext=row.ciphertext,
-    )
-    payload = _decode_payload(plaintext)
-    if hash_payload(payload) != row.payload_hash:
-        # The ciphertext authenticated, but the plaintext no longer matches the
-        # ledger hash. Report a failed read rather than a plausible-looking one.
-        raise EscrowDecryptionError("decrypted payload does not match payload_hash")
-    return EscrowRecord(
-        payload=payload,
-        audit_log_id=int(row.audit_log_id),
-        kind=row.kind,
-        payload_hash=row.payload_hash,
-        expires_at=row.expires_at,
-    )
+    return decrypt_payload_escrow(row, now=now)
 
 
 async def purge_expired_escrow(session: AsyncSession, *, now: datetime | None = None) -> int:
@@ -312,8 +339,10 @@ __all__ = [
     "EscrowRecord",
     "PayloadEscrowCodec",
     "PayloadEscrowError",
+    "decrypt_payload_escrow",
     "escrow_enabled",
     "get_payload_escrow_codec",
+    "load_payload_escrows",
     "purge_expired_escrow",
     "read_payload_escrow",
     "record_payload_escrow",
