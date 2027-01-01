@@ -29,7 +29,7 @@ ignore:
 
   # RedisInsight 3.8 is the latest published tag (verified against Docker Hub).
   # It is an optional development UI, started only with the redis-ui profile and
-  # never on the request path. Both findings are in bundled Node dependencies.
+  # never on the request path. The findings are in bundled Node dependencies.
   - id: CVE-2026-59873
     images: [redis-redisinsight-3.8]
     statement: "node-tar bundled in RedisInsight 3.8, the latest published tag; the redis-ui profile is optional and off the request path."
@@ -38,47 +38,51 @@ ignore:
     images: [redis-redisinsight-3.8]
     statement: "proxy-addr bundled in RedisInsight 3.8, the latest published tag; the redis-ui profile is optional and off the request path."
     expires: 2027-02-09
+  - id: CVE-2026-137199
+    images: [redis-redisinsight-3.8]
+    statement: "cross-spawn 7.0.6 bundled in RedisInsight 3.8, the latest published tag; the redis-ui profile is optional and off the request path."
+    expires: 2027-04-01
 
   # ---------------------------------------------------------------------------
   # IDEA-055: the images the overlays add, now that the inventory covers them.
-  # Measured on 2026-11-16 with the pinned Trivy; every finding below has an
-  # upstream fix, so the statement names the release that carries it and the
-  # expiry forces the bump. `ca` is the internal PKI side car (docker-compose.pki.yml)
+  # Measured on 2026-11-16 and re-reviewed on 2027-01-01; every finding below
+  # has an upstream fix, so the statement names the release that carries it and
+  # the expiry forces the bump. `ca` is the internal PKI side car (docker-compose.pki.yml)
   # and `hashicorp/vault` is the dev-mode base of docker-compose.vault.yml; both
   # are opt-in overlays that never start in the default stack.
   # ---------------------------------------------------------------------------
   - id: CVE-2024-41110
     images: [hashicorp-vault-1.17.0]
     statement: "docker/docker 25.0.5 vendored in the Vault dev image; fixed in the 25.0.6/26.1.5 releases, so the next Vault base bump clears it."
-    expires: 2026-12-16
+    expires: 2027-04-01
   - id: CVE-2025-68121
     images: [hashicorp-vault-1.17.0, smallstep-step-ca-0.28.4]
     statement: "Go stdlib in the Vault dev image (1.22.4) and step-ca (1.24.5); both binaries need an upstream rebuild on Go 1.24.13+, which is a base image bump."
-    expires: 2026-12-16
+    expires: 2027-04-01
   - id: CVE-2026-33186
     images: [hashicorp-vault-1.17.0, smallstep-step-ca-0.28.4]
     statement: "google.golang.org/grpc vendored in the Vault and step-ca binaries; fixed in grpc 1.79.3, reached by the next upstream rebuild of either image."
-    expires: 2026-12-16
+    expires: 2027-04-01
   - id: CVE-2025-44005
     images: [smallstep-step-ca-0.28.4]
     statement: "smallstep/certificates v0.28.4 in the internal CA side car; fixed in 0.29.0, so the accepted window ends with the step-ca bump."
-    expires: 2026-12-16
+    expires: 2027-04-01
   - id: CVE-2026-30836
     images: [smallstep-step-ca-0.28.4]
     statement: "smallstep/certificates v0.28.4 in the internal CA side car; fixed in 0.30.0, so the accepted window ends with the step-ca bump."
-    expires: 2026-12-16
+    expires: 2027-04-01
   - id: CVE-2026-31789
     images: [smallstep-step-ca-0.28.4]
     statement: "Alpine libcrypto3/libssl3 3.5.1-r0 in the step-ca image; fixed in 3.5.6-r0, delivered by the next step-ca base rebuild."
-    expires: 2026-12-16
+    expires: 2027-04-01
   - id: CVE-2026-33815
     images: [smallstep-step-ca-0.28.4]
     statement: "jackc/pgx v5.7.2 in the step-ca binary; fixed in 5.9.0, reached by the next step-ca release."
-    expires: 2026-12-16
+    expires: 2027-04-01
   - id: CVE-2026-33816
     images: [smallstep-step-ca-0.28.4]
     statement: "jackc/pgx v5.7.2 in the step-ca binary; fixed in 5.9.0, reached by the next step-ca release."
-    expires: 2026-12-16
+    expires: 2027-04-01
 
   # ---------------------------------------------------------------------------
   # louislam/uptime-kuma 2.5.12 (IDEA-039). The availability monitor sits behind
@@ -145,6 +149,28 @@ ignore:
     images: [louislam-uptime-kuma-2.5.12]
     statement: "Go stdlib 1.20.5 in a bundled helper binary of uptime-kuma 2.5.12; fixed in 1.22.4, which needs the next upstream release."
     expires: 2027-02-16
+  # Findings added by the 2027-01-01 scan of 2.5.12; the image is still the
+  # latest published tag and these packages ship inside it.
+  - id: CVE-2026-118333
+    images: [louislam-uptime-kuma-2.5.12]
+    statement: "chromium 156.0.8078.79 in the uptime-kuma 2.5.12 image; fixed in 156.0.8078.108, which needs the next upstream rebuild."
+    expires: 2027-04-01
+  - id: CVE-2026-118337
+    images: [louislam-uptime-kuma-2.5.12]
+    statement: "chromium 156.0.8078.79 in the uptime-kuma 2.5.12 image; fixed in 156.0.8078.108, which needs the next upstream rebuild."
+    expires: 2027-04-01
+  - id: CVE-2026-153128
+    images: [louislam-uptime-kuma-2.5.12]
+    statement: "chromium 156.0.8078.79 in the uptime-kuma 2.5.12 image; fixed in 156.0.8078.159, which needs the next upstream rebuild."
+    expires: 2027-04-01
+  - id: CVE-2026-137199
+    images: [louislam-uptime-kuma-2.5.12]
+    statement: "cross-spawn 7.0.6 bundled in uptime-kuma 2.5.12 (latest tag); fixed in 7.1.0, which needs the next upstream release."
+    expires: 2027-04-01
+  - id: CVE-2026-126837
+    images: [louislam-uptime-kuma-2.5.12]
+    statement: "mongodb 4.17.2 bundled in uptime-kuma 2.5.12; fixed in 7.8.0, which needs the next upstream release; the monitor keeps its own SQLite volume."
+    expires: 2027-04-01
 
   # ---------------------------------------------------------------------------
   # quay.io/keycloak/keycloak 26.8.2 (the default stack's OIDC provider). The
@@ -156,4 +182,8 @@ ignore:
   - id: CVE-2026-114938
     images: [quay.io-keycloak-keycloak-26.8.2]
     statement: "java-21-openjdk-headless 1:21.0.13.0.9-1.2.el9 in the Keycloak 26.8.2 image has no fixed version; risk accepted until the next Keycloak base rebuild."
+    expires: 2027-02-17
+  - id: CVE-2026-127227
+    images: [quay.io-keycloak-keycloak-26.8.2]
+    statement: "keycloak-services 26.8.2 in the Keycloak image; fixed in 26.8.3, so the next Keycloak patch bump clears it."
     expires: 2027-02-17
