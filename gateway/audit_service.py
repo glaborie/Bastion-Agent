@@ -265,8 +265,13 @@ async def handoff_record(
     *,
     tenant_id: str,
     conversation_id: str,
+    for_update: bool = False,
 ) -> AuditLog | None:
-    """The ``HANDOFF_REQUIRED`` row a caller is acting on, if this tenant has one."""
+    """The ``HANDOFF_REQUIRED`` row a caller is acting on, if this tenant has one.
+
+    ``for_update=True`` locks the row for the transaction, so concurrent
+    acknowledgements of the same conversation check and insert one at a time.
+    """
     statement = (
         select(AuditLog)
         .where(
@@ -277,6 +282,8 @@ async def handoff_record(
         .order_by(AuditLog.id.desc())
         .limit(1)
     )
+    if for_update:
+        statement = statement.with_for_update()
     return (await session.execute(statement)).scalars().first()
 
 

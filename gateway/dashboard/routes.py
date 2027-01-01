@@ -231,7 +231,10 @@ async def acknowledge_handoff(
     """
     conversation_id = _conversation_id(conversation_id)
     handoff = await handoff_record(
-        session, tenant_id=context.tenant_id, conversation_id=conversation_id
+        session,
+        tenant_id=context.tenant_id,
+        conversation_id=conversation_id,
+        for_update=True,
     )
     if handoff is None:
         raise HTTPException(status_code=404, detail="no handoff for that conversation")
