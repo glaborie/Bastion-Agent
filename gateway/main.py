@@ -26,6 +26,7 @@ from agent.warmup import warm_guards
 from db.session import dispose_engine
 from gateway.auth.rbac import shutdown_auth
 from gateway.auth.session import safe_next_path
+from gateway.body_limit import ChatBodyLimitMiddleware
 from gateway.dashboard.demo import router as demo_router
 from gateway.dashboard.routes import router as dashboard_router
 from gateway.dashboard.templating import render_error
@@ -185,6 +186,7 @@ def create_app() -> FastAPI:
     # The stateless MCP surface (IDEA-107) is raw ASGI, so it is not a router:
     # the middleware claims exactly /mcp and everything else goes to the app.
     app.state.mcp_surface = mcp.install(app)
+    app.add_middleware(ChatBodyLimitMiddleware)
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):  # type: ignore[no-untyped-def]

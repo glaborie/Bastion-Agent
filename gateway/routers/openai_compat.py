@@ -100,6 +100,11 @@ COMPAT_ERRORS: Final[dict[int, tuple[str, str, str]]] = {
         "model_not_found",
     ),
     405: ("Method not allowed by this endpoint", "invalid_request_error", "method_not_allowed"),
+    408: (
+        "Request body was not received before the timeout",
+        "invalid_request_error",
+        "request_timeout",
+    ),
     413: (
         "Request exceeds the chat size limits",
         "invalid_request_error",
