@@ -357,6 +357,43 @@ async def test_unknown_model_is_a_not_found_envelope(compat: Harness) -> None:
     assert compat.stub.complete_calls == 0
 
 
+@pytest.mark.parametrize(
+    "field",
+    [
+        '"temperature": NaN',
+        '"temperature": 2.5',
+        '"max_tokens": -1',
+        '"max_tokens": 9000',
+    ],
+)
+async def test_invalid_sampling_bounds_are_a_422_envelope(compat: Harness, field: str) -> None:
+    response = await compat.http.post(
+        "/v1/chat/completions",
+        content=(
+            f'{{"model": "{ALIAS_AUTO}", '
+            f'"messages": [{{"role": "user", "content": "Hello"}}], {field}}}'
+        ),
+        headers={"Content-Type": "application/json"},
+    )
+
+    assert response.status_code == 422
+    body = response.json()["error"]
+    assert (body["type"], body["code"]) == ("invalid_request_error", "invalid_request")
+    assert compat.stub.complete_calls == 0
+
+
+async def test_empty_compat_message_is_a_422_envelope(compat: Harness) -> None:
+    response = await compat.http.post(
+        "/v1/chat/completions",
+        json={"model": ALIAS_AUTO, "messages": [{"role": "user", "content": ""}]},
+    )
+
+    assert response.status_code == 422
+    body = response.json()["error"]
+    assert (body["type"], body["code"]) == ("invalid_request_error", "invalid_request")
+    assert compat.stub.complete_calls == 0
+
+
 async def test_tools_are_refused_before_the_model(compat: Harness) -> None:
     with pytest.raises(Exception) as caught:
         await compat.sdk.chat.completions.create(

@@ -38,7 +38,7 @@ from fastapi.exception_handlers import (
 )
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -132,8 +132,8 @@ class CompatRequest(BaseModel):
 
     model: str = ALIAS_AUTO
     messages: list[CompatMessage] = Field(min_length=1)
-    temperature: float = 0.0
-    max_tokens: int | None = None
+    temperature: float = Field(default=0.0, ge=0.0, le=2.0)
+    max_tokens: int | None = Field(default=None, ge=1, le=8192)
     stream: bool = False
     tools: list[Any] | None = None
     tool_choice: Any | None = None
@@ -250,11 +250,25 @@ def _to_chat_request(payload: CompatRequest) -> ChatRequest:
                 status.HTTP_422_UNPROCESSABLE_CONTENT,
                 f"role {message.role!r} is not accepted; only user and tool turns are",
             )
-        turns.append(ChatTurn(role=cast(ChatRole, message.role), content=message.content))
-    return ChatRequest(
-        messages=turns,
-        temperature=payload.temperature,
-        max_tokens=payload.max_tokens or 1024,
+        try:
+            turns.append(ChatTurn(role=cast(ChatRole, message.role), content=message.content))
+        except ValidationError as exc:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT, _validation_detail(exc)
+            ) from exc
+    try:
+        return ChatRequest(
+            messages=turns,
+            temperature=payload.temperature,
+            max_tokens=payload.max_tokens or 1024,
+        )
+    except ValidationError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, _validation_detail(exc)) from exc
+
+
+def _validation_detail(exc: ValidationError) -> str:
+    return "; ".join(
+        f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}" for error in exc.errors()
     )
 
 
