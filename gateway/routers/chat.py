@@ -641,10 +641,6 @@ async def _complete(
             )
         )
         subject = state.rate_limit_subject or state.actor_id
-
-        async def settle(delta: int) -> int | None:
-            return await settle_chat_tokens(limiter, subject, delta, settings)
-
         reserved = 0
         if settings.rate_limit_enabled:
             try:
@@ -696,7 +692,7 @@ async def _complete(
             )
         except RoutingError as exc:
             if reserved:
-                await settle(-reserved)
+                await settle_chat_tokens(limiter, subject, -reserved, settings)
             model_span.set_attribute("error.type", type(exc).__name__)
             logger.warning("Model completion failed", extra={"route": decision.alias})
             if decision.override == "pii_detected":
@@ -720,7 +716,7 @@ async def _complete(
             raise HTTPException(exc.http_status, exc.http_detail) from exc
         except BaseException:  # pylint: disable=broad-exception-caught
             if reserved:
-                await settle(-reserved)
+                await settle_chat_tokens(limiter, subject, -reserved, settings)
             raise
         model_span.set_attributes(
             completion_attributes(completion, requested=decision.primary_model or decision.alias)
@@ -734,7 +730,8 @@ async def _complete(
                 completion_tokens=completion.completion_tokens,
                 total_tokens=completion.total_tokens,
             )
-            remaining = await settle(0 if consumed is None else consumed - reserved)
+            delta = 0 if consumed is None else consumed - reserved
+            remaining = await settle_chat_tokens(limiter, subject, delta, settings)
             if remaining is None:
                 model_span.set_attribute("bastion.rate_limit.settle_failed", True)
             else:
