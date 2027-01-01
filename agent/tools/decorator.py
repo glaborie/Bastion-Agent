@@ -210,7 +210,6 @@ class ToolExecutionResult:
     tool_name: str
     output: Any = None
     ticket_id: str | None = None
-    approval_token: str | None = None
     expires_at: datetime | None = None
     error: str | None = None
 
@@ -227,9 +226,6 @@ class ToolExecutionResult:
         }
         if self.ticket_id is not None:
             payload["ticket_id"] = self.ticket_id
-        if self.approval_token is not None:
-            # Capability for the initiating client only; never logged.
-            payload["approval_token"] = self.approval_token
         if self.expires_at is not None:
             payload["expires_at"] = self.expires_at.isoformat()
         if self.error is not None:

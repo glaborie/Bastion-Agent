@@ -254,7 +254,7 @@ Runtime detection is opt-in: `docker compose --profile security up -d falco` sta
 - Attack: self-approval, replay of an approval, approval of a changed action, collusion, stale tickets.
 - Controls:
   - LIVE: `approver_id` must differ from `initiator_id`.
-  - LIVE: the ticket is bound to a fingerprint of the exact arguments. The capability token is HMAC-signed, stored hashed, single-use and expiring.
+  - LIVE: the ticket is bound to a fingerprint of the exact arguments and to its expiry timestamp.
   - LIVE: resume is idempotent. Expired tickets are closed by a sweep (at most 30 s lag).
   - LIVE: every transition writes an audit record in the same transaction as the state change.
 - Residual risk: two colluding operators, or one person controlling two accounts, defeats four-eyes. Approval fatigue is not mitigated. There is no risk tiering of approvals. Identity proofing is the deployer's responsibility.

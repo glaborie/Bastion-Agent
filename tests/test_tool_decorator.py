@@ -206,12 +206,10 @@ def test_result_payload_is_json_shaped() -> None:
         status=ToolStatus.APPROVAL_PENDING,
         tool_name="execute_file_write",
         ticket_id="t",
-        approval_token="v1.token",
     )
     payload = result.to_payload()
     assert payload["status"] == "approval_pending"
     assert payload["ticket_id"] == "t"
-    assert payload["approval_token"] == "v1.token"
     assert not result.executed
 
 

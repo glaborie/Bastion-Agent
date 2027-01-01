@@ -337,7 +337,6 @@ async def test_a_mutating_tool_suspends_for_four_eyes(mcp: Harness) -> None:
     result = json.loads(response.json()["result"]["content"][0]["text"])
     assert result["status"] == "approval_pending"
     assert result["ticket_id"]
-    assert result["approval_token"]
     assert await _ticket_count(mcp) == 1
 
 

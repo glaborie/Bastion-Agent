@@ -869,7 +869,7 @@ result = await request_tool_execution(
     context=agent_context,
 )
 # result.status == "approval_pending"
-# result.ticket_id, result.approval_token, result.expires_at
+# result.ticket_id, result.expires_at
 ```
 
 The ARQ worker exposes the same operations as jobs: `execute_tool_job`,

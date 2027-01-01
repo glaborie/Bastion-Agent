@@ -20,8 +20,6 @@ async def test_token_format_and_round_trip() -> None:
     token = await vault.get_or_create("acme", "session-a", "EMAIL_ADDRESS", "alice@example.com")
     assert token == "{{ENTITY:EMAIL_ADDRESS_1}}"
     assert TOKEN_PATTERN.fullmatch(token)
-    assert await vault.get("acme", "session-a", token) == "alice@example.com"
-
     restored = await vault.restore(
         "acme", "session-a", f"Contact {token}, or the second on-call engineer."
     )
@@ -69,7 +67,6 @@ async def test_plaintext_is_never_stored_in_redis() -> None:
 async def test_sessions_are_isolated() -> None:
     vault, _redis = await _vault()
     token = await vault.get_or_create("acme", "session-a", "PERSON", "Alice")
-    assert await vault.get("acme", "session-b", token) is None
     assert await vault.restore("acme", "session-b", f"Hello {token}") == f"Hello {token}"
 
 
@@ -83,8 +80,6 @@ async def test_tampered_ciphertext_is_rejected() -> None:
     await redis.hset(vault_key, token, tampered)
 
     with pytest.raises(VaultDecryptionError):
-        await vault.get("acme", "s", token)
-    with pytest.raises(VaultDecryptionError):
         await vault.restore("acme", "s", f"Hello {token}")
 
 
@@ -97,7 +92,7 @@ async def test_ciphertext_is_bound_to_its_token() -> None:
     other = "{{ENTITY:PERSON_99}}"
     await redis.hset(vault_key, other, ciphertext)
     with pytest.raises(VaultDecryptionError):
-        await vault.get("acme", "s", other)
+        await vault.restore("acme", "s", f"Hello {other}")
 
 
 async def test_ttl_is_applied_and_refreshed_by_restore() -> None:
@@ -118,7 +113,7 @@ async def test_clear_and_unknown_tokens() -> None:
     token = await vault.get_or_create("acme", "s", "PERSON", "Alice")
     assert await vault.restore("acme", "s", "{{ENTITY:PERSON_99}}") == "{{ENTITY:PERSON_99}}"
     await vault.clear("acme", "s")
-    assert await vault.get("acme", "s", token) is None
+    assert await vault.restore("acme", "s", token) == token
     assert await vault.ttl("acme", "s") == -2
 
 
@@ -128,7 +123,7 @@ async def test_concurrent_creation_reuses_one_token() -> None:
         *[vault.get_or_create("acme", "s", "EMAIL_ADDRESS", "alice@example.com") for _ in range(5)]
     )
     assert len(set(tokens)) == 1
-    assert await vault.get("acme", "s", tokens[0]) == "alice@example.com"
+    assert await vault.restore("acme", "s", f"Hi {tokens[0]}") == "Hi alice@example.com"
 
 
 async def test_invalid_inputs_are_rejected() -> None:
