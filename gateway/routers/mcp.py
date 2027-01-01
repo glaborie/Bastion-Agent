@@ -41,6 +41,12 @@ from db.session import session_scope
 from gateway.auth.agents import authorize_agent, effective_tools
 from gateway.auth.oidc import Principal, TokenValidationError, parse_bearer_token
 from gateway.auth.rbac import get_mcp_token_validator
+from gateway.body_limit import (
+    BodyTooLarge,
+    content_length,
+    read_bounded_body,
+    replay_body,
+)
 from gateway.rate_limit import (
     RateLimitDecision,
     RateLimitUnavailable,
@@ -67,10 +73,6 @@ _WWW_AUTHENTICATE: Final[dict[str, str]] = {"WWW-Authenticate": 'Bearer realm="b
 _MAX_BODY_BYTES: Final[int] = 4 * 1024 * 1024
 
 
-class McpBodyTooLarge(Exception):
-    """The request declared or produced a body over the transport ceiling."""
-
-
 class McpRefused(Exception):
     """An authentication or registry refusal, rendered before dispatch."""
 
@@ -82,41 +84,7 @@ class McpRefused(Exception):
 
 async def _read_body(receive: Receive, declared: int | None) -> tuple[list[Message], bytes]:
     """Buffer one bounded HTTP request body so it can be inspected and replayed."""
-    if declared is not None and declared > _MAX_BODY_BYTES:
-        raise McpBodyTooLarge
-    messages: list[Message] = []
-    body = bytearray()
-    while True:
-        message = await receive()
-        messages.append(message)
-        body += message.get("body", b"")
-        if len(body) > _MAX_BODY_BYTES:
-            raise McpBodyTooLarge
-        if not message.get("more_body", False):
-            return messages, bytes(body)
-
-
-def _replay(messages: list[Message]) -> Receive:
-    """A ``receive`` that yields the buffered body, then disconnects."""
-    queue = list(messages)
-
-    async def receive() -> Message:
-        if queue:
-            return queue.pop(0)
-        return {"type": "http.disconnect"}
-
-    return receive
-
-
-def _content_length(scope: Scope) -> int | None:
-    """The declared body size, so an oversized POST is refused before reading."""
-    raw = Headers(scope=scope).get("content-length")
-    if raw is None:
-        return None
-    try:
-        return int(raw)
-    except ValueError:
-        return None
+    return await read_bounded_body(receive, declared, max_bytes=_MAX_BODY_BYTES)
 
 
 def _legacy_request(body: bytes) -> dict[str, Any] | None:
@@ -254,8 +222,8 @@ class McpSurface:
                 return
 
             try:
-                messages, body = await _read_body(receive, _content_length(scope))
-            except McpBodyTooLarge:
+                messages, body = await _read_body(receive, content_length(scope))
+            except BodyTooLarge:
                 await JSONResponse(
                     {"error": "request body too large"},
                     status_code=HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
@@ -285,7 +253,7 @@ class McpSurface:
                 inner = dict(scope)
                 inner["path"] = "/"
                 inner["root_path"] = ""
-                await self._manager.handle_request(inner, _replay(messages), send)
+                await self._manager.handle_request(inner, replay_body(messages), send)
             finally:
                 reset_caller()
 

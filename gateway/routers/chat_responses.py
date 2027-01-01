@@ -24,6 +24,7 @@ CHAT_RESPONSES: Final[dict[int | str, dict[str, Any]]] = {
     401: {"description": "Missing or invalid Bearer token", **_DETAIL_ERROR},
     403: {"description": "Session quarantined by the egress circuit breaker", **_DETAIL_ERROR},
     404: {"description": "No route or model serves the requested alias", **_DETAIL_ERROR},
+    408: {"description": "Request body was not received before the timeout", **_DETAIL_ERROR},
     413: {"description": "Request exceeds the chat size limits", **_DETAIL_ERROR},
     422: {"description": "Unknown model alias or unsupported field", **_DETAIL_ERROR},
     429: {"description": "Request or token budget exhausted", **_DETAIL_ERROR},

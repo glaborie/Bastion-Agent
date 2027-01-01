@@ -36,6 +36,7 @@ from agent.routing.complexity import assess_complexity
 from db.session import get_db_session
 from gateway.auth.oidc import Principal
 from gateway.auth.rbac import AuthContext, get_auth_context
+from gateway.body_limit import MAX_CHAT_BODY_BYTES
 from gateway.main import create_app
 from gateway.rate_limit import RateLimitDecision, get_rate_limiter
 from gateway.routers.chat import (
@@ -391,6 +392,22 @@ async def test_empty_compat_message_is_a_422_envelope(compat: Harness) -> None:
     assert response.status_code == 422
     body = response.json()["error"]
     assert (body["type"], body["code"]) == ("invalid_request_error", "invalid_request")
+    assert compat.stub.complete_calls == 0
+
+
+async def test_an_oversized_padding_body_is_a_413_envelope(compat: Harness) -> None:
+    response = await compat.http.post(
+        "/v1/chat/completions",
+        json={
+            "model": ALIAS_AUTO,
+            "messages": [{"role": "user", "content": "Hello"}],
+            "padding": "x" * MAX_CHAT_BODY_BYTES,
+        },
+    )
+
+    assert response.status_code == 413
+    body = response.json()["error"]
+    assert (body["type"], body["code"]) == ("invalid_request_error", "request_too_large")
     assert compat.stub.complete_calls == 0
 
 
