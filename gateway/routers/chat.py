@@ -75,6 +75,7 @@ from gateway.rate_limit import (
     get_rate_limiter,
     rate_limit,
     refusal_headers,
+    settle_chat_tokens,
     settled_tokens,
 )
 from gateway.routers.chat_responses import CHAT_RESPONSES
@@ -633,11 +634,16 @@ async def _complete(
                 }
             )
         )
+        subject = state.rate_limit_subject or state.actor_id
+
+        async def settle(delta: int) -> int | None:
+            return await settle_chat_tokens(limiter, subject, delta, settings)
+
         reserved = 0
         if settings.rate_limit_enabled:
             try:
                 reservation = await limiter.reserve(
-                    state.rate_limit_subject or state.actor_id,
+                    subject,
                     tokens=requested_tokens,
                     capacity=settings.rate_limit_chat_tokens_per_window,
                     window_seconds=settings.rate_limit_window_seconds,
@@ -683,6 +689,8 @@ async def _complete(
                 deadline=deadline,
             )
         except RoutingError as exc:
+            if reserved:
+                await settle(-reserved)
             model_span.set_attribute("error.type", type(exc).__name__)
             logger.warning("Model completion failed", extra={"route": decision.alias})
             if decision.override == "pii_detected":
@@ -704,6 +712,10 @@ async def _complete(
                     "local model unavailable for a PII-bearing prompt",
                 ) from exc
             raise HTTPException(exc.http_status, exc.http_detail) from exc
+        except BaseException:  # pylint: disable=broad-exception-caught
+            if reserved:
+                await settle(-reserved)
+            raise
         model_span.set_attributes(
             completion_attributes(completion, requested=decision.primary_model or decision.alias)
         )
@@ -716,18 +728,8 @@ async def _complete(
                 completion_tokens=completion.completion_tokens,
                 total_tokens=completion.total_tokens,
             )
-            try:
-                remaining = await limiter.settle(
-                    state.rate_limit_subject or state.actor_id,
-                    delta=0 if consumed is None else consumed - reserved,
-                    capacity=settings.rate_limit_chat_tokens_per_window,
-                    window_seconds=settings.rate_limit_window_seconds,
-                )
-            except RateLimitUnavailable:
-                logger.warning(
-                    "Token budget settlement failed",
-                    extra={"subject": state.actor_id, "tokens_reserved": reserved},
-                )
+            remaining = await settle(0 if consumed is None else consumed - reserved)
+            if remaining is None:
                 model_span.set_attribute("bastion.rate_limit.settle_failed", True)
             else:
                 model_span.set_attributes(

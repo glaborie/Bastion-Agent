@@ -894,6 +894,19 @@ async def test_a_settle_failure_delivers_the_answer(
     assert len(limiter.reserved) == 1
 
 
+async def test_a_failed_model_call_refunds_the_reservation(
+    chat_api: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    limiter = _charge_tokens(chat_api, monkeypatch, StubTokenLimiter())
+    chat_api.stub.fail_completion = True
+
+    response = await chat_api.client.post("/v1/chat", json=body("What is the capital of Peru?"))
+
+    assert response.status_code == 502, response.text
+    assert len(limiter.reserved) == 1
+    assert limiter.settled == [-limiter.reserved[0]]
+
+
 async def test_a_custom_output_cap_is_what_gets_reserved(
     chat_api: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
