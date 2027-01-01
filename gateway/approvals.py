@@ -266,6 +266,16 @@ async def decide_ticket(
             "the approval window has closed",
             status_code=409,
         )
+    if ticket.initiator_owner_sub == actor_id or not ticket.can_be_decided_by(actor_id):
+        logger.warning(
+            "Four-eyes violation blocked",
+            extra={"ticket_id": str(ticket_id), "actor_id": actor_id},
+        )
+        raise ApprovalDecisionError(
+            "owner_approval",
+            "the agent owner cannot decide the agent's ticket (four-eyes principle)",
+            status_code=403,
+        )
     if not is_satisfied(actor_roles, ticket.required_role):
         raise ApprovalDecisionError(
             "role_required",

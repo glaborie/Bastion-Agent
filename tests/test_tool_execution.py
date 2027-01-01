@@ -271,6 +271,37 @@ async def test_initiator_cannot_approve_their_own_ticket(session: AsyncSession, 
     assert not (workspace / "reports/q3.txt").exists()
 
 
+async def test_agent_owner_cannot_approve_the_agents_ticket(
+    session: AsyncSession, workspace
+) -> None:
+    del workspace
+    pending = await request_tool_execution(
+        session,
+        tool_name="execute_file_write",
+        arguments=dict(ARGUMENTS),
+        context=context(actor="service-account-id"),
+    )
+    assert pending.ticket_id is not None
+    ticket = await session.get(PendingApproval, uuid.UUID(pending.ticket_id))
+    assert ticket is not None
+    ticket.initiator_owner_sub = "alice"
+    await session.flush()
+
+    with pytest.raises(ApprovalDecisionError) as info:
+        await decide_ticket(
+            session,
+            ticket_id=uuid.UUID(pending.ticket_id),
+            actor_id="alice",
+            actor_roles=frozenset({"operator"}),
+            tenant_id="acme",
+            action="approve",
+        )
+    assert info.value.code == "owner_approval"
+    assert info.value.status_code == 403
+    assert ticket.status is ApprovalStatus.PENDING
+    assert ticket.approver_id is None
+
+
 # ---------------------------------------------------------------------------
 # Resume
 # ---------------------------------------------------------------------------
