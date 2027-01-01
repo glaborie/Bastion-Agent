@@ -330,6 +330,10 @@ _RULES: Final[tuple[_Rule, ...]] = (
 
 _RULE_MODEL: Final[str] = "semantic-rules"
 
+# The rule table is data, not logic; the module crossed pylint's 1000-line cap
+# when the commercial/contract markers were widened for issue #193.
+# pylint: disable=too-many-lines
+
 
 class _OnnxGraph:
     """One ONNX graph plus its tokenizer, opened once per process.
