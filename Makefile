@@ -161,8 +161,8 @@ rebuild: preflight ## Rebuild the app tier and recreate it (gateway + worker onl
 	$(COMPOSE) up -d --no-deps gateway worker
 
 .PHONY: down
-down: ## Stop the full stack
-	$(COMPOSE) down
+down: ## Stop the full stack, including profile-gated services
+	$(COMPOSE) --profile "*" down
 
 .PHONY: logs
 logs: ## Tail logs for all services
